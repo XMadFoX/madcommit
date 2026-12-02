@@ -234,10 +234,11 @@ pub fn build_chat_client(endpoint: String, api_key: String) -> Result<genai::Cli
             })
         },
     );
-    Ok(genai::Client::builder()
+    genai::Client::builder()
         .with_reqwest(http)
         .with_service_target_resolver(target_resolver)
-        .build())
+        .build()
+        .map_err(|err| AuthError::ValidationFailed(err.to_string()))
 }
 
 impl KeyValidator for HttpKeyValidator {
