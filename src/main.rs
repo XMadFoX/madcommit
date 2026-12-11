@@ -7,6 +7,7 @@ mod auth;
 mod config;
 mod endpoint;
 mod git;
+mod logging;
 mod template;
 
 use clap::Parser;
@@ -22,7 +23,7 @@ use genai::chat::{ChatMessage, ChatRequest};
 
 #[tokio::main]
 async fn main() -> ExitCode {
-    env_logger::init();
+    let _logger = logging::init();
     log::debug!("Version: {}", env!("CARGO_PKG_VERSION"));
     match run().await {
         Ok(()) => ExitCode::SUCCESS,
@@ -54,7 +55,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     let repo = Repository::discover(".")?;
 
     let history = git::get_commit_history(&repo)?;
-    log::info!("history: {history:?}");
+    log::debug!("history: {history:?}");
     let diff_string = git::get_pretty_diff(&repo, 3)?;
 
     let template = template::load_template(&loaded_config.template_source, &repo)?;

@@ -94,9 +94,13 @@ pub enum AuthAction {
     Logout,
 }
 
+pub fn project_dirs() -> Result<ProjectDirs, Box<dyn std::error::Error>> {
+    Ok(ProjectDirs::from("dev", "xmadfox", "madcommit")
+        .ok_or("Could not determine project directories")?)
+}
+
 pub fn load_config(cli: &Cli) -> Result<LoadedConfig, Box<dyn std::error::Error>> {
-    let project_dirs = ProjectDirs::from("dev", "xmadfox", "madcommit")
-        .ok_or("Could not determine project directories")?;
+    let project_dirs = project_dirs()?;
     let config_dir = project_dirs.config_dir();
     let config_file_path = config_dir.join("config.toml");
 
