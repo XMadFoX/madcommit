@@ -1,4 +1,3 @@
-use std::fs::File;
 use std::io::{self, Write};
 use std::path::PathBuf;
 use std::process::Command;
@@ -94,18 +93,31 @@ pub fn get_default_signature(
     Ok(Signature::now(&name, &email)?)
 }
 
-/// Gets a commit message interactively using an editor.
+/// Opens `$EDITOR` (default `vi`) on the draft and returns the saved message.
 pub fn get_commit_message_interactively(initial_message: &str) -> io::Result<String> {
+    let editor = std::env::var("EDITOR").unwrap_or_else(|_| "vi".to_string());
+    edit_message(Command::new(editor), initial_message)
+}
+
+/// Runs `editor` with the draft's path appended. Like `git commit`, aborts when the
+/// editor exits non-zero or the saved message is empty or whitespace-only.
+fn edit_message(mut editor: Command, initial_message: &str) -> io::Result<String> {
     let mut temp_file = NamedTempFile::new()?;
     writeln!(temp_file, "{initial_message}")?;
     temp_file.flush()?;
 
-    let editor = std::env::var("EDITOR").unwrap_or_else(|_| "vi".to_string());
-    Command::new(editor).arg(temp_file.path()).status()?;
+    let status = editor.arg(temp_file.path()).status()?;
+    if !status.success() {
+        return Err(io::Error::other(format!(
+            "Editor {:?} failed with {status}. Commit aborted.",
+            editor.get_program()
+        )));
+    }
 
-    let mut file = File::open(temp_file.path())?;
-    let mut edited_message = String::new();
-    io::Read::read_to_string(&mut file, &mut edited_message)?;
+    let edited_message = std::fs::read_to_string(temp_file.path())?;
+    if edited_message.trim().is_empty() {
+        return Err(io::Error::other("Commit message is empty. Commit aborted."));
+    }
 
     Ok(edited_message)
 }
@@ -211,6 +223,39 @@ mod tests {
             parents,
         )
         .unwrap()
+    }
+
+    /// `sh -c SCRIPT sh <draft path>`: the script sees the draft as `$1`.
+    fn shell_editor(script: &str) -> Command {
+        let mut editor = Command::new("sh");
+        editor.args(["-c", script, "sh"]);
+        editor
+    }
+
+    #[test]
+    fn editor_failure_aborts_the_commit() {
+        let err = edit_message(shell_editor("exit 1"), "feat: draft").unwrap_err();
+
+        assert!(err.to_string().contains("Commit aborted"), "{err}");
+    }
+
+    #[test]
+    fn blank_message_aborts_the_commit() {
+        let err =
+            edit_message(shell_editor("printf ' \\n\\n' > \"$1\""), "feat: draft").unwrap_err();
+
+        assert!(err.to_string().contains("empty"), "{err}");
+    }
+
+    #[test]
+    fn saved_message_is_returned() {
+        let message = edit_message(
+            shell_editor("printf 'fix: edited\\n' > \"$1\""),
+            "feat: draft",
+        )
+        .unwrap();
+
+        assert_eq!(message, "fix: edited\n");
     }
 
     #[test]
