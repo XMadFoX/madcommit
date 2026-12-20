@@ -26,21 +26,6 @@ fn apply_work_tree(repo: Repository, work_tree: Option<OsString>) -> Result<Repo
 pub fn get_pretty_diff(repo: &Repository, context_lines: u32) -> Result<String, Error> {
     let mut output = String::new();
     let index = repo.index()?;
-    let mut status_options = git2::StatusOptions::new();
-    let statuses = repo.statuses(Some(&mut status_options))?;
-    let has_staged = statuses.iter().any(|entry| {
-        let status = entry.status();
-        status.contains(git2::Status::INDEX_NEW)
-            || status.contains(git2::Status::INDEX_MODIFIED)
-            || status.contains(git2::Status::INDEX_DELETED)
-            || status.contains(git2::Status::INDEX_RENAMED)
-            || status.contains(git2::Status::INDEX_TYPECHANGE)
-    });
-    if !has_staged {
-        log::warn!("No changes added");
-        return Err(Error::from_str("No changes added"));
-    }
-
     let head_tree = head_commit(repo)?.map(|commit| commit.tree()).transpose()?;
 
     let mut diff_options = DiffOptions::new();
@@ -54,6 +39,16 @@ pub fn get_pretty_diff(repo: &Repository, context_lines: u32) -> Result<String, 
 
     let diff =
         repo.diff_tree_to_index(head_tree.as_ref(), Some(&index), Some(&mut diff_options))?;
+    // Checking the staged diff avoids a status scan of the whole work tree. Unresolved
+    // conflicts are not staged changes.
+    if diff
+        .deltas()
+        .all(|delta| delta.status() == git2::Delta::Conflicted)
+    {
+        log::warn!("No changes added");
+        return Err(Error::from_str("No changes added"));
+    }
+
     let mut current_file: Option<PathBuf> = None;
     // Where the current delta's lines start in `output`, so a binary delta can be rolled back.
     let mut delta_start = 0;
@@ -295,6 +290,20 @@ mod tests {
             parents,
         )
         .unwrap()
+    }
+
+    #[test]
+    fn unstaged_and_untracked_changes_are_not_staged() {
+        let temp = tempdir().unwrap();
+        let repo = Repository::init(temp.path()).unwrap();
+        let oid = commit_file(&repo, "tracked.txt", "v1\n", &[]);
+        repo.set_head_detached(oid).unwrap();
+        fs::write(temp.path().join("tracked.txt"), "v2\n").unwrap();
+        fs::write(temp.path().join("untracked.txt"), "new\n").unwrap();
+
+        let err = get_pretty_diff(&repo, 3).unwrap_err();
+
+        assert_eq!(err.message(), "No changes added");
     }
 
     #[test]
