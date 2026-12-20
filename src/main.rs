@@ -4,8 +4,6 @@ use std::process::ExitCode;
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
-use git2::Repository;
-
 mod auth;
 mod config;
 mod endpoint;
@@ -57,8 +55,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         return Ok(());
     }
 
-    // Same repository, worktree and index that the `git commit` child will resolve.
-    let repo = Repository::open_from_env()?;
+    let repo = git::open_repository()?;
 
     let history = git::get_commit_history(&repo)?;
     log::debug!("history: {history:?}");

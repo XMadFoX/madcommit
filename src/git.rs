@@ -1,7 +1,26 @@
-use std::path::PathBuf;
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use git2::{Commit, DiffOptions, Error, ErrorCode, Repository};
+
+/// Opens the repository, work tree and index that a `git` child in this environment
+/// resolves: `GIT_DIR`, `GIT_WORK_TREE`, `GIT_INDEX_FILE` and the cwd.
+pub fn open_repository() -> Result<Repository, Error> {
+    apply_work_tree(
+        Repository::open_from_env()?,
+        std::env::var_os("GIT_WORK_TREE"),
+    )
+}
+
+/// libgit2 ignores `GIT_WORK_TREE` when `core.bare` is true, while git lets it override
+/// (the bare-repo dotfiles setup). Attach it without touching the repository config.
+fn apply_work_tree(repo: Repository, work_tree: Option<OsString>) -> Result<Repository, Error> {
+    if let (true, Some(work_tree)) = (repo.is_bare(), work_tree) {
+        repo.set_workdir(Path::new(&work_tree), false)?;
+    }
+    Ok(repo)
+}
 
 /// Gets a formatted diff from the git repository.
 pub fn get_pretty_diff(repo: &Repository, context_lines: u32) -> Result<String, Error> {
@@ -88,7 +107,7 @@ pub fn get_pretty_diff(repo: &Repository, context_lines: u32) -> Result<String, 
 /// only after pre-commit passes, so on any failure the file holds the latest message.
 ///
 /// The child inherits cwd and `GIT_*` env, so it resolves the same repository as
-/// `Repository::open_from_env`.
+/// [`open_repository`].
 pub fn commit_with_editor(
     repo: &Repository,
     draft: &str,
@@ -276,6 +295,22 @@ mod tests {
             parents,
         )
         .unwrap()
+    }
+
+    #[test]
+    fn git_work_tree_attaches_to_a_bare_repository() {
+        let temp = tempdir().unwrap();
+        let work_tree = temp.path().join("home");
+        fs::create_dir(&work_tree).unwrap();
+        let bare = Repository::init_bare(temp.path().join("cfg.git")).unwrap();
+
+        let repo = apply_work_tree(bare, Some(work_tree.into_os_string())).unwrap();
+        stage_file(&repo, ".bashrc", "alias ll='ls -l'\n");
+
+        assert!(!repo.is_bare());
+        assert!(get_pretty_diff(&repo, 3).unwrap().contains("alias ll"));
+        let config = repo.config().unwrap().snapshot().unwrap();
+        assert!(config.get_bool("core.bare").unwrap());
     }
 
     #[test]
