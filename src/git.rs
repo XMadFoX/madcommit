@@ -105,11 +105,18 @@ fn run_commit(
     std::fs::write(&message_path, draft)?;
 
     // stdio is inherited for the editor, pinentry and hook output.
-    let failure = match git
+    let status = git
         .args(["commit", "--quiet", "--edit", "--file"])
         .arg(&message_path)
-        .status()
-    {
+        .spawn()
+        .and_then(|mut child| {
+            // Like git while its editor runs: Ctrl-C is for the editor and git to handle.
+            // Dying here would hand the terminal back to the shell while they still run.
+            #[cfg(unix)]
+            let _interrupts_ignored = IgnoreInterrupts::new();
+            child.wait()
+        });
+    let failure = match status {
         Ok(status) if status.success() => return Ok(()),
         Ok(status) => format!("git commit failed with {status}"),
         Err(error) => format!("Cannot run git: {error}"),
@@ -120,6 +127,38 @@ fn run_commit(
         message_path.display()
     )
     .into())
+}
+
+/// Ignores SIGINT and SIGQUIT until dropped. Create it only after spawning the child:
+/// an ignored disposition survives exec, so the child would inherit it.
+#[cfg(unix)]
+struct IgnoreInterrupts {
+    previous_int: libc::sighandler_t,
+    previous_quit: libc::sighandler_t,
+}
+
+#[cfg(unix)]
+impl IgnoreInterrupts {
+    fn new() -> Self {
+        // SAFETY: SIG_IGN installs no handler code; the previous dispositions are restored on drop.
+        unsafe {
+            Self {
+                previous_int: libc::signal(libc::SIGINT, libc::SIG_IGN),
+                previous_quit: libc::signal(libc::SIGQUIT, libc::SIG_IGN),
+            }
+        }
+    }
+}
+
+#[cfg(unix)]
+impl Drop for IgnoreInterrupts {
+    fn drop(&mut self) {
+        // SAFETY: restores the dispositions returned by `signal` in `new`.
+        unsafe {
+            libc::signal(libc::SIGINT, self.previous_int);
+            libc::signal(libc::SIGQUIT, self.previous_quit);
+        }
+    }
 }
 
 /// Returns the HEAD commit, or `None` when HEAD points at a branch with no commits yet.
@@ -295,6 +334,25 @@ mod tests {
             "feat: draft\n"
         );
         assert!(head_commit(&repo).unwrap().is_none());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn ctrl_c_while_the_editor_runs_does_not_kill_madcommit() {
+        let temp = tempdir().unwrap();
+        let repo = Repository::init(temp.path()).unwrap();
+        configure_identity(&repo);
+        stage_file(&repo, "a.txt", "a\n");
+        // A terminal Ctrl-C reaches the whole foreground group; the editor ignores it.
+        let editor = format!(
+            "kill -INT {} && printf 'fix: edited\\n' >",
+            std::process::id()
+        );
+
+        run_commit(isolated_git(&repo, &editor), &repo, "feat: draft\n").unwrap();
+
+        let commit = repo.head().unwrap().peel_to_commit().unwrap();
+        assert_eq!(commit.message(), Some("fix: edited\n"));
     }
 
     #[cfg(unix)]

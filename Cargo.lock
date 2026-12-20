@@ -1826,6 +1826,7 @@ dependencies = [
  "genai",
  "git2",
  "keyring",
+ "libc",
  "log",
  "reqwest",
  "rpassword",
