@@ -1,9 +1,7 @@
-use std::io::{self, Write};
 use std::path::PathBuf;
 use std::process::Command;
 
-use git2::{Commit, DiffOptions, Error, ErrorCode, Repository, Signature};
-use tempfile::NamedTempFile;
+use git2::{Commit, DiffOptions, Error, ErrorCode, Repository};
 
 /// Gets a formatted diff from the git repository.
 pub fn get_pretty_diff(repo: &Repository, context_lines: u32) -> Result<String, Error> {
@@ -83,69 +81,45 @@ pub fn get_pretty_diff(repo: &Repository, context_lines: u32) -> Result<String, 
     Ok(output)
 }
 
-/// Gets the default git signature from the repository config.
-pub fn get_default_signature(
+/// Commits the staged changes with `git commit --edit`, starting from `draft`.
+///
+/// Git owns the whole flow: hooks, editor choice, message cleanup and signing.
+/// The draft goes to `COMMIT_EDITMSG` first. Git reads it from there and overwrites it
+/// only after pre-commit passes, so on any failure the file holds the latest message.
+///
+/// The child inherits cwd and `GIT_*` env, so it resolves the same repository as
+/// `Repository::open_from_env`.
+pub fn commit_with_editor(
     repo: &Repository,
-) -> Result<Signature<'_>, Box<dyn std::error::Error>> {
-    let config = repo.config()?;
-    let name = config.get_string("user.name")?;
-    let email = config.get_string("user.email")?;
-    Ok(Signature::now(&name, &email)?)
-}
-
-/// Opens `$EDITOR` (default `vi`) on the draft and returns the saved message.
-pub fn get_commit_message_interactively(initial_message: &str) -> io::Result<String> {
-    let editor = std::env::var("EDITOR").unwrap_or_else(|_| "vi".to_string());
-    edit_message(Command::new(editor), initial_message)
-}
-
-/// Runs `editor` with the draft's path appended. Like `git commit`, aborts when the
-/// editor exits non-zero or the saved message is empty or whitespace-only.
-fn edit_message(mut editor: Command, initial_message: &str) -> io::Result<String> {
-    let mut temp_file = NamedTempFile::new()?;
-    writeln!(temp_file, "{initial_message}")?;
-    temp_file.flush()?;
-
-    let status = editor.arg(temp_file.path()).status()?;
-    if !status.success() {
-        return Err(io::Error::other(format!(
-            "Editor {:?} failed with {status}. Commit aborted.",
-            editor.get_program()
-        )));
-    }
-
-    let edited_message = std::fs::read_to_string(temp_file.path())?;
-    if edited_message.trim().is_empty() {
-        return Err(io::Error::other("Commit message is empty. Commit aborted."));
-    }
-
-    Ok(edited_message)
-}
-
-/// Creates a commit with the given message.
-pub fn create_commit(
-    repo: &Repository,
-    commit_message: &str,
+    draft: &str,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let mut index = repo.index()?;
-    index.write()?;
+    run_commit(Command::new("git"), repo, draft)
+}
 
-    let oid = index.write_tree()?;
-    let tree = repo.find_tree(oid)?;
-    let signature = get_default_signature(repo)?;
-    let parent = head_commit(repo)?;
-    let parents: Vec<&Commit<'_>> = parent.iter().collect();
+fn run_commit(
+    mut git: Command,
+    repo: &Repository,
+    draft: &str,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let message_path = repo.path().join("COMMIT_EDITMSG");
+    std::fs::write(&message_path, draft)?;
 
-    repo.commit(
-        Some("HEAD"),
-        &signature,
-        &signature,
-        commit_message,
-        &tree,
-        &parents,
-    )?;
-
-    Ok(())
+    // stdio is inherited for the editor, pinentry and hook output.
+    let failure = match git
+        .args(["commit", "--quiet", "--edit", "--file"])
+        .arg(&message_path)
+        .status()
+    {
+        Ok(status) if status.success() => return Ok(()),
+        Ok(status) => format!("git commit failed with {status}"),
+        Err(error) => format!("Cannot run git: {error}"),
+    };
+    Err(format!(
+        "{failure}. The last saved message is in {}; retry with \
+         `git commit -e -F \"$(git rev-parse --git-path COMMIT_EDITMSG)\"`.",
+        message_path.display()
+    )
+    .into())
 }
 
 /// Returns the HEAD commit, or `None` when HEAD points at a branch with no commits yet.
@@ -196,6 +170,46 @@ mod tests {
 
     use super::*;
 
+    fn configure_identity(repo: &Repository) {
+        let mut config = repo.config().unwrap();
+        config.set_str("user.name", "Test User").unwrap();
+        config.set_str("user.email", "test@example.com").unwrap();
+    }
+
+    /// `git` bound to `repo` and isolated from the caller: every inherited `GIT_*` variable
+    /// is dropped (a pre-commit hook running `cargo test` exports `GIT_INDEX_FILE`), and
+    /// system and global config are ignored. git runs `editor` through the shell with the
+    /// message path appended.
+    fn isolated_git(repo: &Repository, editor: &str) -> Command {
+        let mut git = Command::new("git");
+        for (name, _) in std::env::vars_os() {
+            if name.to_string_lossy().starts_with("GIT_") {
+                git.env_remove(name);
+            }
+        }
+        git.current_dir(repo.workdir().unwrap())
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_EDITOR", editor);
+        git
+    }
+
+    fn stage_file(repo: &Repository, name: &str, content: &str) {
+        fs::write(repo.workdir().unwrap().join(name), content).unwrap();
+        let mut index = repo.index().unwrap();
+        index.add_path(Path::new(name)).unwrap();
+        index.write().unwrap();
+    }
+
+    #[cfg(unix)]
+    fn write_executable(path: &Path, script: &str) {
+        use std::os::unix::fs::PermissionsExt;
+
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, script).unwrap();
+        fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
     fn signature() -> Signature<'static> {
         Signature::now("Test User", "test@example.com").unwrap()
     }
@@ -225,39 +239,6 @@ mod tests {
         .unwrap()
     }
 
-    /// `sh -c SCRIPT sh <draft path>`: the script sees the draft as `$1`.
-    fn shell_editor(script: &str) -> Command {
-        let mut editor = Command::new("sh");
-        editor.args(["-c", script, "sh"]);
-        editor
-    }
-
-    #[test]
-    fn editor_failure_aborts_the_commit() {
-        let err = edit_message(shell_editor("exit 1"), "feat: draft").unwrap_err();
-
-        assert!(err.to_string().contains("Commit aborted"), "{err}");
-    }
-
-    #[test]
-    fn blank_message_aborts_the_commit() {
-        let err =
-            edit_message(shell_editor("printf ' \\n\\n' > \"$1\""), "feat: draft").unwrap_err();
-
-        assert!(err.to_string().contains("empty"), "{err}");
-    }
-
-    #[test]
-    fn saved_message_is_returned() {
-        let message = edit_message(
-            shell_editor("printf 'fix: edited\\n' > \"$1\""),
-            "feat: draft",
-        )
-        .unwrap();
-
-        assert_eq!(message, "fix: edited\n");
-    }
-
     #[test]
     fn unborn_repositories_have_empty_history() {
         let temp = tempdir().unwrap();
@@ -266,33 +247,84 @@ mod tests {
         assert!(get_commit_history(&repo).unwrap().is_empty());
     }
 
+    #[cfg(unix)]
     #[test]
-    fn first_commit_uses_the_staged_diff_and_has_no_parents() {
+    fn first_commit_uses_the_staged_diff_and_the_edited_message() {
         let temp = tempdir().unwrap();
         let repo = Repository::init(temp.path()).unwrap();
-        repo.config()
-            .unwrap()
-            .set_str("user.name", "Test User")
-            .unwrap();
-        repo.config()
-            .unwrap()
-            .set_str("user.email", "test@example.com")
-            .unwrap();
-        fs::write(temp.path().join("first.txt"), "first commit\n").unwrap();
-        let mut index = repo.index().unwrap();
-        index.add_path(Path::new("first.txt")).unwrap();
-        index.write().unwrap();
+        configure_identity(&repo);
+        stage_file(&repo, "first.txt", "first commit\n");
         fs::write(temp.path().join("untracked.txt"), "untracked\n").unwrap();
 
         assert!(get_pretty_diff(&repo, 3).unwrap().contains("first commit"));
-        create_commit(&repo, "feat: initial commit").unwrap();
+        // The editor fails unless git handed it the draft.
+        run_commit(
+            isolated_git(
+                &repo,
+                "grep -qx 'feat: draft' \"$1\" && printf 'fix: edited\\n\\n# dropped\\n' >",
+            ),
+            &repo,
+            "feat: draft",
+        )
+        .unwrap();
 
         let commit = repo.head().unwrap().peel_to_commit().unwrap();
         assert_eq!(commit.parent_count(), 0);
+        assert_eq!(get_commit_history(&repo).unwrap(), vec!["fix: edited\n"]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn pre_commit_failure_keeps_the_draft_in_commit_editmsg() {
+        let temp = tempdir().unwrap();
+        let repo = Repository::init(temp.path()).unwrap();
+        configure_identity(&repo);
+        write_executable(&repo.path().join("hooks/pre-commit"), "#!/bin/sh\nexit 1\n");
+        stage_file(&repo, "a.txt", "a\n");
+
+        let err = run_commit(
+            isolated_git(&repo, "printf 'fix: edited\\n' >"),
+            &repo,
+            "feat: draft\n",
+        )
+        .unwrap_err();
+
+        assert!(err.to_string().contains("COMMIT_EDITMSG"), "{err}");
         assert_eq!(
-            get_commit_history(&repo).unwrap(),
-            vec!["feat: initial commit"]
+            fs::read_to_string(repo.path().join("COMMIT_EDITMSG")).unwrap(),
+            "feat: draft\n"
         );
+        assert!(head_commit(&repo).unwrap().is_none());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn commit_is_signed_when_gpgsign_is_enabled() {
+        let temp = tempdir().unwrap();
+        let workdir = temp.path().join("repo");
+        let repo = Repository::init(&workdir).unwrap();
+        // Fake gpg: git checks stderr for SIG_CREATED and stores stdout as the signature.
+        let fake_gpg = temp.path().join("fake-gpg");
+        write_executable(
+            &fake_gpg,
+            "#!/bin/sh\ncat >/dev/null\n\
+             echo '[GNUPG:] SIG_CREATED ' >&2\n\
+             printf -- '-----BEGIN PGP SIGNATURE-----\\nfake\\n-----END PGP SIGNATURE-----\\n'\n",
+        );
+        configure_identity(&repo);
+        let mut config = repo.config().unwrap();
+        config.set_bool("commit.gpgsign", true).unwrap();
+        config.set_str("gpg.format", "openpgp").unwrap();
+        config
+            .set_str("gpg.program", fake_gpg.to_str().unwrap())
+            .unwrap();
+        stage_file(&repo, "a.txt", "a\n");
+
+        run_commit(isolated_git(&repo, "true"), &repo, "feat: signed\n").unwrap();
+
+        let commit = repo.head().unwrap().peel_to_commit().unwrap();
+        let (signature, _) = repo.extract_signature(&commit.id(), None).unwrap();
+        assert!(signature.as_str().unwrap().contains("fake"));
     }
 
     #[test]

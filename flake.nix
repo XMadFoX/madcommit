@@ -34,7 +34,11 @@
           cargoLock.lockFile = ./Cargo.lock;
 
           nativeBuildInputs = with pkgs; [ pkg-config ];
-          nativeCheckInputs = with pkgs; [ cacert ];
+          # Commit tests spawn the git CLI.
+          nativeCheckInputs = with pkgs; [
+            cacert
+            git
+          ];
           buildInputs = with pkgs; [ openssl ] ++ pkgs.lib.optionals pkgs.stdenv.isLinux [ dbus ];
 
           OPENSSL_NO_VENDOR = "1";

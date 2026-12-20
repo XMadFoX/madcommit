@@ -14,7 +14,6 @@ futures = "0.3"
 genai = "0.7.3"
 git2 = "0.20.0"
 log = "0.4.26"
-tempfile = "3.18.0"
 tokio = { version = "1.44.0", features = ["full"] }
 clap = { version = "4.0", features = ["derive"] }
 toml = "0.8"
@@ -35,4 +34,5 @@ url = "2"
 flexi_logger = "0.32.1"
 
 [dev-dependencies]
+tempfile = "3.18.0"
 wiremock = "0.6"

@@ -57,7 +57,8 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         return Ok(());
     }
 
-    let repo = Repository::discover(".")?;
+    // Same repository, worktree and index that the `git commit` child will resolve.
+    let repo = Repository::open_from_env()?;
 
     let history = git::get_commit_history(&repo)?;
     log::debug!("history: {history:?}");
@@ -102,8 +103,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     match app_config.output_format {
         OutputFormat::Plain => writeln!(std::io::stdout(), "{}", commit_msg.trim_end())?,
         OutputFormat::GitInteractiveCommit => {
-            let commit_message = git::get_commit_message_interactively(&commit_msg)?;
-            git::create_commit(&repo, &commit_message)?;
+            git::commit_with_editor(&repo, &commit_msg)?;
         }
     }
 

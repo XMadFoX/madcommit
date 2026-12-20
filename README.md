@@ -36,7 +36,7 @@ nix profile install github:XMadFoX/madcommit
 madcommit auth login      # once per endpoint; stores the key in the OS keyring
 git add -p
 madcommit -o plain        # print the message only
-madcommit                 # edit the message in $EDITOR, then commit
+madcommit                 # edit the message in git's editor, then commit
 ```
 
 > [!WARNING]
@@ -59,7 +59,7 @@ Use `-m` to tell the model why you made the change. Unlike `git commit -m`, madc
 madcommit -m "the old timeout dropped slow uploads"
 ```
 
-By default madcommit writes the draft to a temporary file and opens `$EDITOR` (`vi` if unset). When the editor exits, it commits the saved text. Like `git commit`, it aborts when the editor exits with an error, for example `:cq` in Vim, or when the saved message is empty. `$EDITOR` must name a single program, so `code --wait` does not work. Use a wrapper script for editors that need arguments.
+By default madcommit runs `git commit --edit` with the draft as the starting message, so the commit behaves like any other `git commit`: git picks the editor (`GIT_EDITOR`, `core.editor`, `VISUAL`, `EDITOR`), runs your hooks, cleans up the message (`commit.cleanup`), and signs the commit when `commit.gpgsign` is true. It aborts when the editor exits with an error, for example `:cq` in Vim, when the message is empty, or when a hook (`pre-commit`, `prepare-commit-msg`, `commit-msg`) rejects the commit. After a failure, `COMMIT_EDITMSG` holds the draft if `pre-commit` failed, otherwise the last text that git or your editor wrote there. Retry with `git commit -e -F "$(git rev-parse --git-path COMMIT_EDITMSG)"`.
 
 To use another provider, pass its endpoint and model. Each endpoint has its own stored key:
 
