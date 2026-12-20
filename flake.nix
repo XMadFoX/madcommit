@@ -38,6 +38,11 @@
           buildInputs = with pkgs; [ openssl ] ++ pkgs.lib.optionals pkgs.stdenv.isLinux [ dbus ];
 
           OPENSSL_NO_VENDOR = "1";
+
+          meta = {
+            license = pkgs.lib.licenses.mit;
+            mainProgram = "madcommit";
+          };
         };
     in
     {
