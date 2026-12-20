@@ -56,7 +56,7 @@ Produce a git commit message that follows this structure:
    - What was changed and why
    - Any potential impacts
    - References to issue numbers if they can be inferred from the diff
-   - For breaking changes, include "BREAKING CHANGE:" at the beginning of a paragraph
+   - IF there are breaking changes, include "BREAKING CHANGE:" at the beginning of a paragraph
 
 ## Guidelines
 
