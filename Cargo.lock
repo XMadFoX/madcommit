@@ -1822,6 +1822,7 @@ dependencies = [
  "config",
  "directories",
  "flexi_logger",
+ "futures",
  "genai",
  "git2",
  "keyring",

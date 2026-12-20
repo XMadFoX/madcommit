@@ -508,6 +508,16 @@ pub fn classify_genai_error(err: &genai::Error) -> ApiFailure {
         genai::Error::WebAdapterCall { webc_error, .. }
         | genai::Error::WebModelCall { webc_error, .. } => classify_webc_error(webc_error),
         genai::Error::HttpError { status, body, .. } => classify_http(*status, body),
+        // Streaming calls surface HTTP status and transport failures wrapped here.
+        genai::Error::WebStream { error, .. } => {
+            if let Some(inner) = error.downcast_ref::<genai::Error>() {
+                classify_genai_error(inner)
+            } else if let Some(inner) = error.downcast_ref::<reqwest::Error>() {
+                classify_reqwest_error(inner)
+            } else {
+                ApiFailure::Other
+            }
+        }
         genai::Error::Resolver { .. }
         | genai::Error::NoAuthData { .. }
         | genai::Error::RequiresApiKey { .. } => ApiFailure::InvalidKey,
@@ -520,14 +530,16 @@ fn classify_webc_error(err: &genai::webc::Error) -> ApiFailure {
         genai::webc::Error::ResponseFailedStatus { status, body, .. } => {
             classify_http(*status, body)
         }
-        genai::webc::Error::Reqwest(inner) => {
-            if inner.is_timeout() || inner.is_connect() || inner.is_request() {
-                ApiFailure::Network
-            } else {
-                ApiFailure::Other
-            }
-        }
+        genai::webc::Error::Reqwest(inner) => classify_reqwest_error(inner),
         _ => ApiFailure::Other,
+    }
+}
+
+fn classify_reqwest_error(err: &reqwest::Error) -> ApiFailure {
+    if err.is_timeout() || err.is_connect() || err.is_request() {
+        ApiFailure::Network
+    } else {
+        ApiFailure::Other
     }
 }
 
