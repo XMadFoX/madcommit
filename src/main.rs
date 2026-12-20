@@ -297,10 +297,9 @@ mod tests {
         ]
         .join("\n\n")
             + "\n\n";
-        let server = mock_chat(
-            wiremock::ResponseTemplate::new(200).set_body_raw(body, "text/event-stream"),
-        )
-        .await;
+        let server =
+            mock_chat(wiremock::ResponseTemplate::new(200).set_body_raw(body, "text/event-stream"))
+                .await;
 
         let (text, stats) = stream_chat(&chat_client(&server), "m", request())
             .await
@@ -318,9 +317,10 @@ mod tests {
 
     #[tokio::test]
     async fn stream_chat_unauthorized_is_invalid_key() {
-        let server = mock_chat(wiremock::ResponseTemplate::new(401).set_body_string(
-            r#"{"error":{"message":"bad key","code":"invalid_api_key"}}"#,
-        ))
+        let server = mock_chat(
+            wiremock::ResponseTemplate::new(401)
+                .set_body_string(r#"{"error":{"message":"bad key","code":"invalid_api_key"}}"#),
+        )
         .await;
 
         let Err(err) = stream_chat(&chat_client(&server), "m", request()).await else {
